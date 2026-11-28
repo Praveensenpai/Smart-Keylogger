@@ -18,9 +18,23 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        recoverUploads()
         setContent {
             AppTheme { AppScaffold(onOpenAccessibility = ::openAccessibilitySettings) }
         }
+    }
+
+    /**
+     * Opening the app is a recovery point: re-arm both triggers and flush any
+     * queued logs. This restores uploads after an OEM drops the alarm or
+     * skips the boot receiver.
+     */
+    private fun recoverUploads() {
+        if (!Prefs.hasConsent(this)) return
+        AccessibilityRepair.repair(this)
+        AlarmScheduler.schedule(this)
+        UploadJobScheduler.schedule(this)
+        UploadPipeline.runAsync(this)
     }
 
     private fun openAccessibilitySettings() {

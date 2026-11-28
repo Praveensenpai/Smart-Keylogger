@@ -40,11 +40,18 @@ object StatusRepository {
     }
 
     /**
-     * Reads the live OS binding, not the app flag. The setting is a
-     * colon-separated list such as
+     * Live truth, not the setting alone. OEMs such as TCL can leave the
+     * service enabled in Settings while refusing the bind, so the setting is
+     * combined with [KeyloggerService.connected].
+     */
+    fun serviceEnabled(context: Context): Boolean =
+        KeyloggerService.connected && settingEnabled(context)
+
+    /**
+     * The setting is a colon-separated list such as
      * `com.pkg/com.pkg.KeyloggerService` or `com.pkg/.KeyloggerService`.
      */
-    fun serviceEnabled(context: Context): Boolean {
+    private fun settingEnabled(context: Context): Boolean {
         val flat = Settings.Secure.getString(
             context.contentResolver,
             Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,

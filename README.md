@@ -61,7 +61,8 @@ Consent version bumped to 2 for the new display surface: upgrading from v3.0 re-
 │  · keylog_YYYYMMDD.txt  (2-day keep) │
 └───────────────────┬──────────────────┘
                     │ upload only if enabled + configured
-                    │ AlarmManager RTC_WAKEUP, user interval
+                    │ AlarmManager RTC_WAKEUP + persisted JobScheduler
+                    │ + flush on app open
                     ▼
 ┌──────────────────────────────────────┐
 │  ☁️ Your Telegram bot (optional)     │
@@ -88,6 +89,7 @@ Password fields, and any package on your blocklist, never reach that line.
 
 - **🛡️ Consent is the master gate** — `Prefs.captureEnabled()` and `Prefs.uploadEnabled()` both return false without a recorded consent version, so a stale `true` in storage cannot resurrect capture
 - **🔒 Password exclusion in code** — `isPassword()`, `TYPE_TEXT_VARIATION_PASSWORD`, `VISIBLE_PASSWORD`, `WEB_PASSWORD`, `NUMBER_VARIATION_PASSWORD`, plus a per-app blocklist preloaded with 1Password, Bitwarden, LastPass, Dashlane, PayPal
+- **🔁 Uploads survive reboots** — a persisted `JobScheduler` job is restored by the OS without the boot receiver, and opening the app re-arms both triggers and flushes the queue
 - **📴 Local-first** — every event hits disk before any network [!NOTE]
 > On MIUI and some OEM builds the accessibility layer exposes plaintext from password fields to the OS. The in-code password guard is what blocks those fields from being logged — verified on a Redmi Note 4 running MIUI.
 
@@ -125,9 +127,13 @@ adb pull /sdcard/Android/data/com.bshu2.androidkeylogger/files/keylog_$(date +%Y
 A successful upload logs the response before deleting the file:
 
 ```text
-D Keylogger: sendDocument ok http=200 file=keylog_20261110_233401.txt bytes=725
+D Keylogger: sendDocument ok http=200 message_id=6 file=keylog_20261110_233401.txt bytes=725
 D Keylogger: uploaded keylog_20261110_233401.txt
 ```
+
+`message_id` is Telegram's id for the delivered document, so the log proves the
+file reached the chat, not just that the socket opened. Failed calls log the Bot
+API error body instead of a bare status code.
 
 Proving the guards hold — the three checks that matter:
 
@@ -142,7 +148,7 @@ adb shell run-as com.bshu2.androidkeylogger grep -rl SuperSecretPW99 .
 adb shell ls -l /sdcard/Android/data/com.bshu2.androidkeylogger/files/
 ```
 
-All three return empty on v3.1, verified against live hardware with the [device retest harness](tools/device-retest.sh).
+All three return empty on v3.3, verified against live hardware with the [device retest harness](tools/device-retest.sh).
 
 ---
 
@@ -152,10 +158,12 @@ All three return empty on v3.1, verified against live hardware with the [device 
 |---|---|---|
 | Status stays "not consented" | Consent checkbox unticked | Tick it and tap Enable monitoring |
 | Nothing captured | Accessibility service disabled | Re-enable under Settings → Accessibility |
+| Service enabled in Settings but status shows off | OEM blocked the accessibility bind (TCL `AUTO_START`) | Allow auto-start for the app, then re-enable the service; v3.3 reports a live bind, not just the setting |
 | Nothing captured, notification says paused | Pause action was tapped | Tap Resume on the notification |
 | Upload never happens | Upload toggle off or destination empty | Settings → enable upload, enter token + chat ID |
 | Upload fails | Bot never messaged, or wrong chat ID | Send `/start` to the bot, re-check `getUpdates` |
 | Files pile up in `outbox/` | Device offline or Telegram blocked | They replay automatically; pull via `adb` meanwhile |
+| No upload after reboot | OEM skipped `BOOT_COMPLETED` | v3.3's persisted job still runs; open the app once to re-arm and flush |
 
 ---
 

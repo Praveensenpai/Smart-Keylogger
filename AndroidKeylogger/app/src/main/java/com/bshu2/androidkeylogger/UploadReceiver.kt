@@ -10,7 +10,9 @@ import android.util.Log
 class UploadReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
         Log.d(UploadPipeline.TAG, "alarm received: ${intent?.action}")
+        AccessibilityRepair.repair(context)
         AlarmScheduler.schedule(context)
+        UploadJobScheduler.schedule(context)
         if (!Prefs.hasConsent(context)) {
             Log.d(UploadPipeline.TAG, "no consent recorded; skipping pipeline")
             return

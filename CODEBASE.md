@@ -8,6 +8,7 @@
 Launch -> MainActivity (single Compose host, 3-tab scaffold)
    │  no consent  -> consent disclosure UI; capture + upload both hard-off
    │  "I agree"   -> Prefs.grantConsent() -> Accessibility settings
+   │  every open -> recoverUploads(): re-arm alarm + job, run pipeline async
    ▼
 KeyloggerService.onAccessibilityEvent()
    │  gates, in order:
@@ -17,16 +18,22 @@ KeyloggerService.onAccessibilityEvent()
    ▼
    io executor -> append(keylog_YYYYMMDD.txt) + append(pending.txt)
 
-AlarmManager (RTC_WAKEUP, Prefs.intervalMs, default 3600000)
-   ▼
-UploadReceiver.onReceive  -> re-arm, consent check, PARTIAL_WAKE_LOCK, Thread
+Two independent triggers:
+  AlarmManager (RTC_WAKEUP, Prefs.intervalMs, default 3600000)
+     ▼
+  UploadReceiver.onReceive -> re-arm alarm + job, consent check, wake lock, Thread
+  JobScheduler (PERSISTED, max(Prefs.intervalMs, 15 min))
+     ▼
+  UploadJobService.onStartJob -> Thread -> UploadPipeline.run()
    ▼
 UploadPipeline.run()      @Synchronized
    ├─ rotatePending()     (split >8 MB)
    ├─ uploadOutbox()      only if Prefs.uploadEnabled() && config.isConfigured
+   ├─ log message_id / error body on sendDocument
    └─ pruneArchives()     ARCHIVE_KEEP_DAYS = 2
 
 ControlReceiver  <- Pause/Resume action on the ongoing notification
+BootReceiver  -> UploadReceiver.onReceive (BOOT_COMPLETED / MY_PACKAGE_REPLACED re-arm + catch-up upload)
 MonitoringNotification  <- always-visible consent indicator, ONGOING, not dismissible
 ```
 
@@ -39,7 +46,9 @@ MonitoringNotification  <- always-visible consent indicator, ONGOING, not dismis
 - **Upload is opt-in and user-configured**: destination comes from `Prefs` (settings screen), never from build-time secrets. No destination means local-only.
 - **Password fields are never recorded**: `isSensitiveField()` checks `isPassword` and the `TYPE_TEXT_VARIATION_*_PASSWORD` / `TYPE_NUMBER_VARIATION_PASSWORD` mask, and **fails closed** on any exception. Verified necessary on MIUI, where the accessibility layer exposes plaintext for password nodes.
 - **Visibility by construction**: `MonitoringNotification` is `setOngoing(true)`; pause/resume is reachable from it. `ControlReceiver` is `exported=false`, so only the notification PendingIntent can fire it.
-- **Threading rule**: main thread only formats the line; all file/network work runs on the single `io` executor or the alarm thread. `UploadPipeline.run()` is `@Synchronized`.
+- **Dual upload triggers**: the alarm is primary; the persisted `JobScheduler` job is the reboot-safe backup because the OS restores it without the app's boot receiver. App open is a third recovery point (`MainActivity.recoverUploads`).
+- **Live binding truth**: `StatusRepository.serviceEnabled` requires `KeyloggerService.connected` as well as the OS setting, so a blocked OEM bind reads as off instead of a false "recording".
+- **Threading rule**: main thread only formats the line; all file/network work runs on the single `io` executor, the alarm thread, the job executor, or `UploadPipeline.runAsync`'s worker. `UploadPipeline.run()` is `@Synchronized`.
 - **Storage**: `getExternalFilesDir(null)`, fallback `filesDir`, then `cacheDir`
 
 ## 3. Module & Interface Skeleton
@@ -61,7 +70,9 @@ botToken / chatId / setDestination(ctx, token, chat)
 
 ### `KeyloggerService.kt`
 Role: domain + infra · extends `AccessibilityService`
-- `onServiceConnected`: no consent -> cancel notification, return. Else arm alarm, post notification, run pipeline.
+- `connected: Boolean` (companion, volatile, private set): true only while the OS holds a live binding.
+- `onServiceConnected`: `connected=true`; no consent -> cancel notification, return. Else arm alarm + job, post notification, run pipeline.
+- `onUnbind` / `onDestroy`: `connected=false`.
 - `onAccessibilityEvent`: `captureEnabled` gate, blocklist gate, `isSensitiveField` gate, then build line.
 - `isSensitiveField(node)`: `node.isPassword` OR inputType mask match; `catch -> true` (fail closed)
 - `eventData(...)`: prefix-delta dedupe keyed by `app|title|windowId/class/viewId`; stores FULL text; `<backspace>` on deletion
@@ -79,11 +90,29 @@ Role: infra · object · all blocking I/O
 ```kotlin
 logDir(ctx): File
 run(ctx)                       // @Synchronized; consent gate; rotate -> maybe upload -> prune -> markRun
+runAsync(ctx)                  // single daemon worker; used by app-open recovery
 append(file, line)
 rotatePending(ctx) ; deleteAll(ctx)
 splitPending ; writeChunk ; copyAndTruncate ; uniqueFile ; pruneArchives
-uploadOutbox(ctx, config) ; sendDocument(...) ; multipartHead ; writeField
+uploadOutbox(ctx, config) ; sendDocument(...) ; responseBody ; multipartHead ; writeField
 MAX_CHUNK_BYTES = 8 MB ; MAX_UPLOAD_BYTES = 45 MB ; ARCHIVE_KEEP_DAYS = 2
+```
+- `sendDocument` logs `message_id=<id>` on 2xx and `error=<Telegram body>` (300 chars) on failure.
+- `data/TelegramResponse.messageId(body)` is the pure, unit-tested parser for that id.
+
+### `UploadJobScheduler.kt`
+Role: infra · object · persisted backup trigger
+```kotlin
+JOB_ID = 4022 ; MIN_PERIOD_MS = 15 min
+schedule(ctx)   // JobInfo(PERSISTED, setPeriodic(max(intervalMs, 15 min)))
+cancel(ctx)
+```
+
+### `UploadJobService.kt`
+Role: infra · `JobService` · one pipeline pass per job
+```kotlin
+onStartJob(params) -> single-thread executor -> UploadPipeline.run(app) -> jobFinished
+onStopJob -> true (reschedule)
 ```
 
 ### `TelegramConfig.kt`
@@ -95,11 +124,18 @@ Role: infra · channel `monitoring`, id `1001`, ONGOING, title flips active/paus
 ### `ControlReceiver.kt`
 Role: infra · `exported=false` · handles `ACTION_PAUSE` / `ACTION_RESUME`, writes pref, refreshes notification.
 
+### `BootReceiver.kt`
+Role: infra · `exported=true` · registered in `AndroidManifest.xml` with `RECEIVE_BOOT_COMPLETED` permission and intent filters for `BOOT_COMPLETED` + `MY_PACKAGE_REPLACED`.
+- `onReceive`: if `!Prefs.hasConsent(ctx)` return. Logs `boot event <action>; re-arming upload` (tag `Keylogger`), arms the alarm + persisted job directly, then sends explicit broadcast `Intent(ctx, UploadReceiver) { ACTION_UPLOAD }`.
+- Purpose: re-arm both triggers and run catch-up upload after reboot or in-place update; capture itself is rebound by the OS as an enabled accessibility service.
+- Manifest: `<uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>`, `<receiver android:name=".BootReceiver" android:enabled="true" android:exported="true">` with two `<action>` filters.
+
 ### `AlarmScheduler.kt` / `UploadReceiver.kt`
-Role: infra · inexact `setAndAllowWhileIdle`; receiver re-arms first, checks consent, holds 5 min wake lock.
+Role: infra · inexact `setAndAllowWhileIdle`; receiver re-arms alarm + job first, checks consent, holds 5 min wake lock.
 
 ### `MainActivity.kt` + `ui/AppScaffold.kt`
 Role: UI · Main is the single `setContent` host. `AppScaffold` = Material 3 `Scaffold` + `NavigationBar`, three tabs (Home / Logs / Settings), `rememberSaveable` index, no navigation library.
+- `onCreate` -> `recoverUploads()`: with consent, re-arm alarm + persisted job and call `UploadPipeline.runAsync`. Opening the app recovers a lost schedule.
 
 ### `core/design/Theme.kt`
 Role: UI · Material 3 theme, dynamic color on S+, fixed light scheme below.
@@ -108,7 +144,10 @@ Role: UI · Material 3 theme, dynamic color on S+, fixed light scheme below.
 Role: UI · consent disclosure (checkbox + Enable), two status cards, master upload switch (disabled while the service is off), revoke dialog. `HomeViewModel` polls `StatusRepository` on a 2 s ticker; `HomeRoute` exposes `state: StateFlow<HomeState>`.
 
 ### `data/StatusRepository.kt`
-Role: data · two-level status truth: `serviceOn(ctx)` reads live `Settings.Secure.enabled_accessibility_services` (OS binding), `captureOn(ctx)` reads `Prefs.captureEnabled()` (app state). Both combine into one `Status` snapshot.
+Role: data · live status truth: `serviceEnabled` = `KeyloggerService.connected && Settings.Secure.enabled_accessibility_services` contains our component; `captureEnabled` reads `Prefs.captureEnabled()`. Both combine into one `StatusSnapshot`. A setting without a live bind reads as off.
+
+### `data/TelegramResponse.kt`
+Role: data · pure parser for the Bot API reply: `messageId(body): Long?` from `"message_id":<digits>`.
 
 ### `feature/logs/*` (`LogsViewModel`, `LogsRoute`, `LogsScreen`)
 Role: UI · read-only viewer. Seeds the last 1000 lines once (newest archive -> `pending.txt` -> newest outbox), then `LogRepository.LogTailer` follows `pending.txt` on a 1 s byte-offset ticker into a 1000-slot ring. LazyColumn autoscrolls while pinned to the bottom; disclaimer text states uploads still send full files.
@@ -161,3 +200,13 @@ These each cost a failed test run. Read before writing any ADB assertion.
 8. **`adb screencap` serves stale frames** on this device. Do not verify UI via screenshots.
 9. **Two adb endpoints are usually connected** (USB `0f6cd38c0304` and network `192.168.1.39:5555`). Bare `adb` fails with "more than one device/emulator"; always pin `adb -s 0f6cd38c0304`.
 10. **The IME covers the Compose tab bar** (`mInputShown=true`). Send `KEYCODE_BACK` before tapping tabs, and re-check focus after keyboard transitions.
+
+## 6. TV-specific traps (TCL G10_4K_GB_NF_32BIT / Android 14 / SDK 34)
+
+- **TCL `TclAppBoot` blocks boot-time starts & service binds** for packages without `OP_AUTO_START`. After reboot `cmd appops get com.bshu2.androidkeylogger AUTO_START` reverts to `ignore` (`reason='callee_does't_have_OP_AUTO_START_permission.'`), so the accessibility service and the boot receiver never start until the op is re-allowed.
+- **Fix**: `cmd appops set com.bshu2.androidkeylogger AUTO_START allow` plus `cmd appops set --uid com.bshu2.androidkeylogger AUTO_START allow` (package + uid mode). Re-allow after every `adb install -r` and after every reboot.
+- **`run-as ... am broadcast` returns 255**; protected boot broadcasts cannot be sent as the app UID from the shell. Reboot is the only end-to-end test of `BootReceiver`.
+- **`uiautomator dump` kills the accessibility service** (`nulls enabled_accessibility_services`); rebind after any dump.
+- **Same-value write to `enabled_accessibility_services` is a no-op**; clear to `""` first, then set.
+- **Proof signal**: `Keylogger` log lines `Starting service` / `boot event android.intent.action.BOOT_COMPLETED; re-arming upload` / `sendDocument ok http=200`, not `dumpsys accessibility` state.
+- Device: `192.168.1.39:5555`, model `Smart_TV`, product `G10_4K_GB_NF_32BIT`, debuggable, `run-as` works, `adbd cannot run as root`.

@@ -1,7 +1,7 @@
 package com.bshu2.androidkeylogger
 
 import android.accessibilityservice.AccessibilityService
-import android.content.pm.PackageManager
+import android.content.Intent
 import android.os.Build
 import android.text.InputType
 import android.util.Log
@@ -42,15 +42,23 @@ class KeyloggerService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        connected = true
         Log.d(TAG, "Starting service")
         if (!Prefs.hasConsent(this)) {
             Log.e(TAG, "no consent; capture stays off")
             MonitoringNotification.cancel(this)
             return
         }
+        AccessibilityRepair.repair(this)
         AlarmScheduler.schedule(this)
+        UploadJobScheduler.schedule(this)
         MonitoringNotification.update(this)
         io().execute { UploadPipeline.run(this) }
+    }
+
+    override fun onUnbind(intent: Intent?): Boolean {
+        connected = false
+        return super.onUnbind(intent)
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -248,6 +256,7 @@ class KeyloggerService : AccessibilityService() {
     override fun onInterrupt() {}
 
     override fun onDestroy() {
+        connected = false
         val closing = io()
         closing.execute { UploadPipeline.rotatePending(this) }
         closing.shutdown()
@@ -266,5 +275,10 @@ class KeyloggerService : AccessibilityService() {
         private const val TAG = UploadPipeline.TAG
         private const val MAX_DATA_CHARS = 500
         private const val MAX_TRACKED_WINDOWS = 50
+
+        /** True only while the OS holds a live binding, not just the setting. */
+        @Volatile
+        var connected: Boolean = false
+            private set
     }
 }
