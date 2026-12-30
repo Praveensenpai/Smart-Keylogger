@@ -1,4 +1,4 @@
-# ⌨️ Smart Keylogger (スマート・キーロガー) — Consent-Gated Android Monitoring
+# Smart Keylogger (スマート・キーロガー) — Consent-Gated Android Monitoring
 
 > **A local-first monitoring app that refuses to record without recorded consent. Password fields are excluded in code, not left to the OS, and every log is yours to pause, revoke, or delete.**
 
@@ -12,7 +12,7 @@
 
 ---
 
-## 🧭 The Six Controls
+## The Six Controls
 
 Built around six non-negotiable controls. Each one is enforced in code and was verified on a live device.
 
@@ -27,7 +27,7 @@ Built around six non-negotiable controls. Each one is enforced in code and was v
 
 ---
 
-## 🖥️ v3.1 — Compose UI with Live Status and Log Viewer
+## v3.1 — Compose UI with Live Status and Log Viewer
 
 v3.1 replaces the two-activity XML UI with a single-activity Jetpack Compose / Material 3 app: a three-tab bottom bar (Home / Logs / Settings). The capture and upload pipeline is byte-for-byte unchanged from v3.0.
 
@@ -39,7 +39,7 @@ Consent version bumped to 2 for the new display surface: upgrading from v3.0 re-
 
 ---
 
-## 🔄 How It Works
+## How It Works
 
 ```text
 ┌──────────────────────────────────────┐
@@ -85,17 +85,17 @@ Password fields, and any package on your blocklist, never reach that line.
 
 ---
 
-## ✨ Features
+## Features
 
-- **🛡️ Consent is the master gate** — `Prefs.captureEnabled()` and `Prefs.uploadEnabled()` both return false without a recorded consent version, so a stale `true` in storage cannot resurrect capture
-- **🔒 Password exclusion in code** — `isPassword()`, `TYPE_TEXT_VARIATION_PASSWORD`, `VISIBLE_PASSWORD`, `WEB_PASSWORD`, `NUMBER_VARIATION_PASSWORD`, plus a per-app blocklist preloaded with 1Password, Bitwarden, LastPass, Dashlane, PayPal
-- **🔁 Uploads survive reboots** — a persisted `JobScheduler` job is restored by the OS without the boot receiver, and opening the app re-arms both triggers and flushes the queue
-- **📴 Local-first** — every event hits disk before any network [!NOTE]
+- **Consent is the master gate**— `Prefs.captureEnabled()` and `Prefs.uploadEnabled()` both return false without a recorded consent version, so a stale `true` in storage cannot resurrect capture
+- **Password exclusion in code**— `isPassword()`, `TYPE_TEXT_VARIATION_PASSWORD`, `VISIBLE_PASSWORD`, `WEB_PASSWORD`, `NUMBER_VARIATION_PASSWORD`, plus a per-app blocklist preloaded with 1Password, Bitwarden, LastPass, Dashlane, PayPal
+- **Uploads survive reboots**— a persisted `JobScheduler` job is restored by the OS without the boot receiver, and opening the app re-arms both triggers and flushes the queue
+- **Local-first**— every event hits disk before any network [!NOTE]
 > On MIUI and some OEM builds the accessibility layer exposes plaintext from password fields to the OS. The in-code password guard is what blocks those fields from being logged — verified on a Redmi Note 4 running MIUI.
 
 ---
 
-## ⚙️ Build From Source
+## Build From Source
 
 ```bash
 git clone https://github.com/Praveensenpai/Smart-Keylogger
@@ -111,7 +111,7 @@ No credentials are compiled in. Upload targets are set at runtime in Settings.
 
 ---
 
-## 🧪 Verifying It Works
+## Verifying It Works
 
 ```bash
 # Watch capture and upload decisions
@@ -152,7 +152,7 @@ All three return empty on v3.3, verified against live hardware with the [device 
 
 ---
 
-## 🛠️ Troubleshooting
+## Troubleshooting
 
 | Symptom | Cause | Fix |
 |---|---|---|
@@ -167,7 +167,7 @@ All three return empty on v3.3, verified against live hardware with the [device 
 
 ---
 
-## 📜 License
+## License
 
 MIT — see [LICENSE](LICENSE). Provided as-is, no warranty. Use only on devices you own, with the consent of everyone who uses them.
 
