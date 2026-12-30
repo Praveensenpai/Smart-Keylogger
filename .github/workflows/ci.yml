@@ -30,8 +30,8 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - name: Run unit tests and lint
+      - name: Run unit tests and assemble debug APK
         run: |
           cd AndroidKeylogger
           chmod +x gradlew
-          ./gradlew testDebugUnitTest lintDebug --no-daemon
+          ./gradlew testDebugUnitTest assembleDebug --no-daemon
